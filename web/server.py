@@ -21,6 +21,7 @@ from sim.config import CYCLES
 from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
 from web import mt5_trader as MT5_TRADER
+from web import paper_trader as PAPER
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -268,6 +269,92 @@ async def api_harness2_rollback(req: Request):
     res = H2.rollback_harness(target.symbol, vid)
     st = await run_in_threadpool(H2.get_state, target.symbol, target.source)
     return JSONResponse({**res, "state": st})
+
+
+@app.get("/api/paper/state")
+def api_paper_state():
+    target = _active_engine()
+    return JSONResponse(PAPER.get_state(target.symbol, target.price), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/paper/config")
+async def api_paper_config(req: Request):
+    body = await req.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "无效的虚拟盘配置"}, status_code=400)
+    st = PAPER.update_config(body)
+    return JSONResponse({"ok": True, "state": st})
+
+
+@app.post("/api/paper/reset")
+async def api_paper_reset(req: Request):
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    init_bal = body.get("initial_balance") if isinstance(body, dict) else None
+    st = PAPER.reset_account(init_bal)
+    return JSONResponse({"ok": True, "message": f"虚拟盘已重置，初始资金 ${st['balance']}", "state": st})
+
+
+@app.post("/api/paper/order")
+async def api_paper_order(req: Request):
+    target = _active_engine()
+    body = await req.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "无效的虚拟盘请求"}, status_code=400)
+    action = str(body.get("action") or "place_pending").strip()
+    cur_px = target.price
+    if action == "cancel_order":
+        res = PAPER.cancel_orders(symbol=target.symbol, order_id=body.get("order_id"))
+        return JSONResponse(res)
+    if action == "close_position":
+        res = PAPER.close_positions(
+            symbol=target.symbol,
+            pos_id=body.get("pos_id"),
+            current_price=cur_px,
+            half_only=bool(body.get("half_only")),
+            reason="手动平半" if body.get("half_only") else "手动平仓",
+        )
+        return JSONResponse(res)
+    if action == "sync_sltp":
+        sig = target.current_trade_signal()
+        if not sig:
+            return JSONResponse({"ok": False, "error": "当前暂无 AI 持仓或挂单信号"})
+        return JSONResponse(PAPER.modify_positions_sl_tp(target.symbol, sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"]))
+    if action in ("place_pending", "place_market"):
+        sig = body.get("signal") if isinstance(body.get("signal"), dict) else target.current_trade_signal()
+        if not sig:
+            return JSONResponse({"ok": False, "error": "当前暂无 AI 挂单或持仓信号"})
+        kind = "market" if action == "place_market" else str(sig.get("kind") or "limit")
+        return JSONResponse(PAPER.place_order(
+            symbol=target.symbol, side=sig["side"], kind=kind,
+            entry=float(sig["entry"]), sl=float(sig["sl"]),
+            tp1=float(sig["tp1"]), tp2=float(sig.get("tp2") or sig["tp1"]),
+            current_price=cur_px, replace_pending=(kind != "market"),
+            trigger="manual", comment="跟随AI信号",
+        ))
+    if action in ("manual_buy", "manual_sell"):
+        if cur_px is None or cur_px <= 0:
+            return JSONResponse({"ok": False, "error": "行情尚未就绪，暂无最新价格"})
+        side = "buy" if action == "manual_buy" else "sell"
+        st_view = target.state()
+        atr = float(st_view.get("atr") or 0.0)
+        if atr <= 0:
+            atr = cur_px * 0.004
+        sl_dist = max(atr * 1.5, cur_px * 0.002)
+        tp1_dist = sl_dist * 1.5
+        tp2_dist = sl_dist * 3.0
+        sl = float(body["sl"]) if body.get("sl") else (cur_px - sl_dist if side == "buy" else cur_px + sl_dist)
+        tp1 = float(body["tp1"]) if body.get("tp1") else (cur_px + tp1_dist if side == "buy" else cur_px - tp1_dist)
+        tp2 = float(body["tp2"]) if body.get("tp2") else (cur_px + tp2_dist if side == "buy" else cur_px - tp2_dist)
+        return JSONResponse(PAPER.place_order(
+            symbol=target.symbol, side=side, kind="market",
+            entry=cur_px, sl=sl, tp1=tp1, tp2=tp2,
+            current_price=cur_px, replace_pending=False,
+            trigger="manual", comment="手动虚拟市价单",
+        ))
+    return JSONResponse({"ok": False, "error": f"不支持的虚拟盘操作：{action}"}, status_code=400)
 
 
 @app.get("/api/stream")

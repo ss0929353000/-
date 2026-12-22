@@ -427,11 +427,30 @@ def collect_market_evidence(symbol: str | None, limit: int = 12) -> dict[str, An
 
 
 def _collect_mt5_evidence(symbol: str | None, source: str) -> dict[str, Any]:
+    mt5_ev: dict[str, Any] = {"available": False, "deal_count": 0, "wins": 0, "losses": 0,
+                              "loss_streak": 0, "net_profit": 0.0, "fail_count": 0, "deals": [], "recent_logs": []}
     try:
         from web import mt5_trader as MT5_TRADER
-        return MT5_TRADER.collect_execution_feedback(symbol or "", source or "binance")
+        mt5_ev = MT5_TRADER.collect_execution_feedback(symbol or "", source or "binance")
     except Exception:
-        return {"available": False, "deals": [], "recent_logs": [], "net_profit": 0.0, "fail_count": 0}
+        pass
+    try:
+        from web import paper_trader as PAPER
+        paper_ev = PAPER.collect_feedback(symbol or "")
+        if paper_ev.get("deal_count", 0) > 0:
+            mt5_ev["paper_deal_count"] = paper_ev["deal_count"]
+            mt5_ev["paper_net_profit"] = paper_ev["net_profit"]
+            # 当 MT5 未连接或无成交时，自动合并虚拟盘成交作为真实执行反馈闭环
+            mt5_ev["available"] = True
+            mt5_ev["deal_count"] = int(mt5_ev.get("deal_count", 0)) + int(paper_ev["deal_count"])
+            mt5_ev["wins"] = int(mt5_ev.get("wins", 0)) + int(paper_ev["wins"])
+            mt5_ev["losses"] = int(mt5_ev.get("losses", 0)) + int(paper_ev["losses"])
+            mt5_ev["loss_streak"] = max(int(mt5_ev.get("loss_streak", 0)), int(paper_ev["loss_streak"]))
+            mt5_ev["net_profit"] = round(float(mt5_ev.get("net_profit", 0.0)) + float(paper_ev["net_profit"]), 2)
+            mt5_ev["deals"] = (list(mt5_ev.get("deals") or []) + list(paper_ev.get("deals") or []))[:12]
+    except Exception:
+        pass
+    return mt5_ev
 
 
 # ---------------- Task-Level Recursion: Propose → Probe → Compose ----------------

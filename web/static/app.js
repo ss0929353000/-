@@ -1029,13 +1029,200 @@
     }
     let box = $("posSimHost");
     if (!box) {
-      $("tab-position").innerHTML = `<div id="posSimHost"></div><div id="mt5ExecHost"></div>`;
+      $("tab-position").innerHTML = `<div id="posSimHost"></div><div id="paperExecHost"></div><div id="mt5ExecHost"></div>`;
       box = $("posSimHost");
+      renderPaperPanel();
       renderMt5Panel();
+      loadPaperState();
       loadMt5Status();
     }
     box.innerHTML = h;
+    renderPaperPanel();
     renderMt5Panel();
+  }
+
+  /* ---------------- 虚拟盘（模拟资金账户） ---------------- */
+  let PAPERS = null, paperBusy = false, paperCfgOpen = false;
+  async function loadPaperState(silent = true) {
+    try {
+      const r = await fetch("/api/paper/state", { cache: "no-store" });
+      if (!r.ok) return;
+      PAPERS = await r.json();
+      renderPaperPanel();
+    } catch {
+      if (!silent) toast("读取虚拟盘状态失败");
+    }
+  }
+
+  function paperSparkline(curve) {
+    if (!Array.isArray(curve) || curve.length < 2) return "";
+    const vals = curve.map(p => Number(p.equity));
+    const min = Math.min(...vals), max = Math.max(...vals);
+    const span = (max - min) || 1;
+    const w = 300, h = 40, pad = 4;
+    const pts = vals.map((v, i) => {
+      const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+      const y = h - pad - ((v - min) / span) * (h - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const up = vals[vals.length - 1] >= vals[0];
+    const col = up ? "#2ee6b6" : "#ff5c7a";
+    return `<svg class="paper-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <polyline fill="none" stroke="${col}" stroke-width="1.8" points="${pts}" />
+    </svg>`;
+  }
+
+  function renderPaperPanel() {
+    const host = $("paperExecHost");
+    if (!host) return;
+    if (!PAPERS) {
+      host.innerHTML = `<div class="card mt5-card"><div class="card-h"><span class="card-t">PAPER · 虚拟盘账户</span></div>
+        <div class="muted small">正在加载虚拟盘资金账户…</div></div>`;
+      return;
+    }
+    const p = PAPERS, cfg = p.config || {};
+    const ret = Number(p.total_return_pct || 0);
+    const upnl = Number(p.unrealized_pnl || 0);
+    const hasPending = !!(S && S.pending);
+    const hasSignal = !!(S && (S.pending || S.position));
+
+    const posHtml = (p.positions && p.positions.length)
+      ? `<div class="mt5-list">${p.positions.map(x => {
+          const buy = x.side === "buy";
+          return `<div class="paper-pos-card">
+            <div class="paper-pos-top">
+              <span><b style="color:${buy ? C.up : C.down}">${buy ? "多" : "空"}</b> ${esc(x.symbol)} · ${Number(x.qty).toFixed(4)} @ ${fx(x.entry)}</span>
+              <b style="color:${x.unrealized_pnl >= 0 ? C.up : C.down}">${x.unrealized_pnl >= 0 ? "+" : ""}$${x.unrealized_pnl.toFixed(2)} (${x.float_R >= 0 ? "+" : ""}${x.float_R}R)</b>
+            </div>
+            <div class="paper-pos-top muted small">
+              <span>SL ${fx(x.sl)} · TP1 ${fx(x.tp1)} · TP2 ${fx(x.tp2)}${x.half_closed ? " · 已平半" : ""}</span>
+              <span class="paper-pos-btns">
+                ${!x.half_closed ? `<button type="button" class="icon-btn p-half" data-id="${esc(x.id)}">平半</button>` : ""}
+                <button type="button" class="icon-btn mt5-btn-danger p-close" data-id="${esc(x.id)}">平仓</button>
+              </span>
+            </div>
+          </div>`;
+        }).join("")}</div>`
+      : "";
+
+    const ordHtml = (p.orders && p.orders.length)
+      ? `<div class="mt5-list">${p.orders.map(o => `<div class="mt5-item">
+          <span>${o.side === "buy" ? "多" : "空"}${o.kind === "stop" ? "突破" : "限价"} ${esc(o.symbol)} @ ${fx(o.entry)} <span class="muted">SL ${fx(o.sl)}</span></span>
+          <button type="button" class="icon-btn mt5-btn-danger p-cancel" data-id="${esc(o.id)}" style="padding:2px 8px;min-height:22px;font-size:11px">撤单</button>
+        </div>`).join("")}</div>`
+      : "";
+
+    const tradesHtml = (p.trades && p.trades.length)
+      ? `<div class="mt5-logs">${p.trades.slice(0, 8).map(t => `<div class="mt5-log-row ${t.pnl >= 0 ? "ok" : "err"}">
+          <span class="muted">${hm(t.closed_at)}</span>
+          ${esc(t.symbol)} ${t.side === "buy" ? "多" : "空"} ${esc(t.reason)} ·
+          <b>${t.pnl >= 0 ? "+" : ""}$${t.pnl.toFixed(2)}</b> (${t.r_multiple >= 0 ? "+" : ""}${t.r_multiple}R)
+        </div>`).join("")}</div>`
+      : "";
+
+    host.innerHTML = `<div class="card mt5-card">
+      <div class="card-h">
+        <span class="card-t">PAPER · 虚拟盘账户</span>
+        <span class="mt5-pill ${ret >= 0 ? "ok" : "off"}">${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%</span>
+      </div>
+      <div class="paper-equity-row">
+        <div><div class="muted small">虚拟净值 (Equity)</div>
+          <div class="paper-equity" style="color:${ret >= 0 ? C.up : C.down}">$${Number(p.equity).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
+        <div style="text-align:right"><div class="muted small">浮动盈亏</div>
+          <b class="mono" style="color:${upnl >= 0 ? C.up : C.down}">${upnl >= 0 ? "+" : ""}$${upnl.toFixed(2)}</b></div>
+      </div>
+      ${paperSparkline(p.equity_curve)}
+      <div class="kv">
+        <div><span>可用余额</span><b>$${p.balance.toFixed(2)}</b></div>
+        <div><span>已用保证金</span><b>$${p.margin_used.toFixed(2)} (${cfg.leverage}x)</b></div>
+        <div><span>胜率 / 笔数</span><b>${p.win_rate}% (${p.wins}胜/${p.losses}负)</b></div>
+        <div><span>最大回撤</span><b style="color:${p.max_drawdown_pct > 5 ? C.down : "inherit"}">-${p.max_drawdown_pct}%</b></div>
+      </div>
+      <div class="set-row" style="margin-top:6px"><label for="paperAutoSync">AI 自动同步虚拟盘跟单</label>
+        <label class="switch"><input type="checkbox" id="paperAutoSync" ${cfg.auto_sync ? "checked" : ""}><span class="slider"></span></label></div>
+      ${posHtml}
+      ${ordHtml}
+      <div class="mt5-actions">
+        ${hasPending ? `<button type="button" class="icon-btn mt5-btn-primary" id="paperFollowPending" ${paperBusy ? "disabled" : ""}>按 AI 挂单入虚拟盘</button>` : ""}
+        ${hasSignal ? `<button type="button" class="icon-btn mt5-btn-primary" id="paperFollowMarket" ${paperBusy ? "disabled" : ""}>按现价虚拟跟单</button>` : ""}
+        <button type="button" class="icon-btn" id="paperManualBuy" ${paperBusy ? "disabled" : ""}>模拟做多</button>
+        <button type="button" class="icon-btn" id="paperManualSell" ${paperBusy ? "disabled" : ""}>模拟做空</button>
+        <button type="button" class="icon-btn" id="paperToggleCfg">${paperCfgOpen ? "收起设置" : "资金设置"}</button>
+      </div>
+      <div id="paperCfgPane" ${paperCfgOpen ? "" : "hidden"}>
+        <div class="paper-cfg-grid">
+          <label>初始资金 (USD)<input class="txt" id="pInitBal" type="number" step="1000" min="100" value="${cfg.initial_balance}"></label>
+          <label>杠杆倍数<input class="txt" id="pLev" type="number" step="1" min="1" max="500" value="${cfg.leverage}"></label>
+          <label>仓位方式<select class="sel" id="pMode">
+            <option value="risk_pct" ${cfg.sizing_mode === "risk_pct" ? "selected" : ""}>净值风险 %</option>
+            <option value="risk_money" ${cfg.sizing_mode === "risk_money" ? "selected" : ""}>固定风险 $</option>
+            <option value="fixed_notional" ${cfg.sizing_mode === "fixed_notional" ? "selected" : ""}>固定仓位 $</option>
+          </select></label>
+          <label>单笔风险 %<input class="txt" id="pRiskPct" type="number" step="0.1" min="0.1" max="20" value="${cfg.risk_pct}"></label>
+          <label>手续费 (bp)<input class="txt" id="pFee" type="number" step="0.5" min="0" max="100" value="${cfg.fee_bps}"></label>
+          <label>滑点 (bp)<input class="txt" id="pSlip" type="number" step="0.5" min="0" max="100" value="${cfg.slippage_bps}"></label>
+        </div>
+        <div class="mt5-actions">
+          <button type="button" class="icon-btn mt5-btn-primary" id="paperSaveCfg">保存参数</button>
+          <button type="button" class="icon-btn mt5-btn-danger" id="paperResetBtn">重置虚拟账户</button>
+        </div>
+      </div>
+      ${tradesHtml}
+    </div>`;
+
+    $("paperAutoSync").onchange = async () => {
+      const r = await (await fetch("/api/paper/config", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ auto_sync: $("paperAutoSync").checked }),
+      })).json();
+      if (r.state) { PAPERS = r.state; renderPaperPanel(); }
+      toast($("paperAutoSync").checked ? "已开启 AI 自动同步虚拟盘" : "已关闭虚拟盘自动跟单");
+    };
+    $("paperToggleCfg").onclick = () => { paperCfgOpen = !paperCfgOpen; renderPaperPanel(); };
+    if ($("paperFollowPending")) $("paperFollowPending").onclick = () => runPaperOrder({ action: "place_pending" });
+    if ($("paperFollowMarket")) $("paperFollowMarket").onclick = () => runPaperOrder({ action: "place_market" });
+    $("paperManualBuy").onclick = () => runPaperOrder({ action: "manual_buy" });
+    $("paperManualSell").onclick = () => runPaperOrder({ action: "manual_sell" });
+    host.querySelectorAll(".p-half").forEach(b => b.onclick = () => runPaperOrder({ action: "close_position", pos_id: b.dataset.id, half_only: true }));
+    host.querySelectorAll(".p-close").forEach(b => b.onclick = () => runPaperOrder({ action: "close_position", pos_id: b.dataset.id, half_only: false }));
+    host.querySelectorAll(".p-cancel").forEach(b => b.onclick = () => runPaperOrder({ action: "cancel_order", order_id: b.dataset.id }));
+    $("paperSaveCfg").onclick = async () => {
+      const body = {
+        initial_balance: parseFloat($("pInitBal").value),
+        leverage: parseFloat($("pLev").value),
+        sizing_mode: $("pMode").value,
+        risk_pct: parseFloat($("pRiskPct").value),
+        fee_bps: parseFloat($("pFee").value),
+        slippage_bps: parseFloat($("pSlip").value),
+      };
+      const r = await (await fetch("/api/paper/config", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      })).json();
+      if (r.state) { PAPERS = r.state; renderPaperPanel(); }
+      toast("虚拟盘参数已保存");
+    };
+    $("paperResetBtn").onclick = async () => {
+      const bal = parseFloat($("pInitBal").value) || 10000;
+      if (!confirm(`确定清空所有虚拟持仓、挂单和记录，并将虚拟资金重置为 $${bal}？`)) return;
+      const r = await (await fetch("/api/paper/reset", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ initial_balance: bal }),
+      })).json();
+      if (r.state) { PAPERS = r.state; renderPaperPanel(); }
+      toast(r.message || "虚拟盘已重置");
+    };
+  }
+
+  async function runPaperOrder(payload) {
+    if (paperBusy) return;
+    paperBusy = true; renderPaperPanel();
+    try {
+      const r = await (await fetch("/api/paper/order", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+      })).json();
+      if (r.state) PAPERS = r.state;
+      toast(r.message || (r.ok ? "虚拟盘执行成功" : (r.error || "虚拟盘操作失败")));
+    } catch { toast("虚拟盘请求失败"); }
+    finally { paperBusy = false; renderPaperPanel(); }
   }
 
   /* ---------------- MT5 下单执行 ---------------- */
@@ -1731,7 +1918,7 @@
     $("tabThumb").style.transform = `translateX(${tabs.indexOf(b) * 100}%)`;
     document.querySelectorAll(".tab-page").forEach(x => x.classList.toggle("active", x.id === "tab-" + b.dataset.tab));
     if (b.dataset.tab === "settings") loadSettings();
-    if (b.dataset.tab === "position") loadMt5Status();
+    if (b.dataset.tab === "position") { loadPaperState(); loadMt5Status(); }
     if (b.dataset.tab === "evolve") loadHarness2();
   });
 
@@ -1811,7 +1998,7 @@
           <div><span>学习领域</span><b>${esc(H2S.domain || "—")}</b></div>
           <div><span>风险缩放</span><b>${pol.risk_scale ?? 1.0}x</b></div>
           <div><span>市场样本</span><b>${mev.episode_count || 0} 局 (${(mev.total_R || 0) >= 0 ? "+" : ""}${mev.total_R || 0}R)</b></div>
-          <div><span>MT5 实盘反馈</span><b>${tev.deal_count || 0} 笔 (${(tev.net_profit || 0) >= 0 ? "+" : ""}${tev.net_profit || 0})</b></div>
+          <div><span>实盘/虚拟盘成交</span><b>${tev.deal_count || 0} 笔 (${(tev.net_profit || 0) >= 0 ? "+" : ""}${tev.net_profit || 0})</b></div>
           <div><span>下单偏好</span><b>${esc(prefLabel)}</b></div>
           <div><span>滑点缓冲</span><b>+${pol.extra_deviation || 0} 点</b></div>
         </div>
@@ -1918,7 +2105,7 @@
   setInterval(loadState, 1000);
   setInterval(loadBars, 2500);
   setInterval(() => {
-    if ($("tab-position").classList.contains("active")) loadMt5Status();
-  }, 4000);
+    if ($("tab-position").classList.contains("active")) { loadPaperState(); loadMt5Status(); }
+  }, 3000);
   setInterval(loadHeat, 3000);
 })();

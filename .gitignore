@@ -35,6 +35,7 @@ web/.model_cfg.json
 web/.live_settings.json
 web/.multi_settings.json
 web/.mt5_trade_cfg.json
+web/.paper_account.json
 web/.heat_m*_cache.jsonl
 web/.heat_cache.jsonl
 web/.heat_spot_cache.jsonl

@@ -60,6 +60,7 @@ hiddenimports = [
     "web.binance_spot",
     "web.mt5_feed",
     "web.mt5_trader",
+    "web.paper_trader",
     "web.tradingview_feed",
     "web.heat",
     "web.live",

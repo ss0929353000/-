@@ -256,6 +256,12 @@ def _configure_runtime_paths(bundle_dir: Path, data_dir: Path) -> None:
 
     MT5_TRADER._CFG_FILE = data_dir / "web" / ".mt5_trade_cfg.json"
 
+    # 9. web.paper_trader
+    from web import paper_trader as PAPER
+
+    PAPER._STATE_FILE = data_dir / "web" / ".paper_account.json"
+    PAPER.reload_from_disk()
+
 
 def _pick_port(host: str, preferred_port: int, strict: bool) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:

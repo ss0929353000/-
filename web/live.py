@@ -31,6 +31,7 @@ from . import binance_spot as SPOT
 from . import heat as HEAT
 from . import mt5_feed as MT5
 from . import mt5_trader as MT5_TRADER
+from . import paper_trader as PAPER
 from . import tradingview_feed as TV
 from . import live_checkpoint as checkpoint
 
@@ -628,6 +629,8 @@ class LiveEngine:
         # 指标和大周期成功后才一起提交主图游标与决策队列，失败留待下轮补抓。
         with self.lock:
             self.m15, self.forming, self.price = updated, fm, price
+            if price is not None:
+                PAPER.on_price_tick(self.symbol, float(price))
             if getattr(self, '_order_window', None) is not None and fm:
                 self._observe_after_order(fm)
             if getattr(self, '_intrabar_fill', None) is not None and fm:
@@ -862,7 +865,7 @@ class LiveEngine:
         cur_order = dataclasses.replace(r.state.pending) if r.state.pending is not None else None
         cur_pos = dataclasses.replace(r.state.position) if r.state.position is not None else None
         cur_done = bool(r.done)
-        symbol, source = self.symbol, self.source
+        symbol, source, cur_price = self.symbol, self.source, self.price
         threading.Thread(
             target=MT5_TRADER.sync_live_transition,
             name="mt5-auto-sync",
@@ -870,6 +873,22 @@ class LiveEngine:
             kwargs={
                 "watch_symbol": symbol,
                 "source": source,
+                "previous_order": previous_order,
+                "current_order": cur_order,
+                "previous_position": previous_position,
+                "current_position": cur_pos,
+                "previous_done": previous_done,
+                "current_done": cur_done,
+                "previous_half_closed": previous_half_closed,
+            },
+        ).start()
+        threading.Thread(
+            target=PAPER.sync_live_transition,
+            name="paper-auto-sync",
+            daemon=True,
+            kwargs={
+                "symbol": symbol,
+                "price": cur_price,
                 "previous_order": previous_order,
                 "current_order": cur_order,
                 "previous_position": previous_position,
