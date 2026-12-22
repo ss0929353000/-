@@ -58,14 +58,16 @@
                             c: Math.random() < .5 ? "94,234,212" : "129,140,248" });
   }
 
-  let last = performance.now(), running = true;
+  let last = performance.now(), lastDraw = 0, running = true;
   function frame(now) {
     if (!running) return;
-    const dt = Math.min(48, now - last); last = now;
+    requestAnimationFrame(frame);
+    if (now - lastDraw < 55) return; // 限帧 ~18fps，大幅降低长时间看盘 CPU/GPU 占用
+    lastDraw = now;
+    const dt = Math.min(64, now - last); last = now;
     mouse.x += (mouse.tx - mouse.x) * .05; mouse.y += (mouse.ty - mouse.y) * .05;
     const px = mouse.x - .5, py = mouse.y - .5;
     drawGlyphs(dt, px, py); drawNeural(dt, now, px, py);
-    requestAnimationFrame(frame);
   }
 
   function drawGlyphs(dt, px, py) {
@@ -78,7 +80,6 @@
       g.save(); g.translate(o.x + px * 30 * k, o.y + py * 30 * k); g.rotate(o.rot);
       g.font = `${o.size}px "JetBrains Mono", monospace`;
       g.fillStyle = `rgba(120,190,235,${Math.max(.015, o.a + Math.sin(o.p) * .02)})`;
-      g.shadowColor = "rgba(94,234,212,.45)"; g.shadowBlur = 10;
       g.fillText(o.ch, 0, 0); g.restore();
     }
   }

@@ -58,6 +58,17 @@ SPLASH_HTML = """<!doctype html>
 
 def _set_windows_app_id() -> None:
     if sys.platform == "win32":
+        # 防止多显卡/虚拟显示器(如 Zako/RDP)或长时间静置后 Edge WebView2 GPU 合成器掉帧黑屏
+        if not os.environ.get("TRADER_WEBVIEW_GPU"):
+            extra = (
+                "--disable-gpu-compositing "
+                "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling "
+                "--disable-renderer-backgrounding "
+                "--disable-background-timer-throttling "
+                "--disable-backgrounding-occluded-windows"
+            )
+            cur = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"{cur} {extra}".strip()
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
                 "SelfEvolvingTrader.Desktop.App.1"
@@ -386,6 +397,29 @@ def main() -> int:
                     json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
                 window.destroy()
+                return
+
+            # 长时间挂机渲染器健康守护：若 WebView2 渲染进程意外崩溃或空白则自动恢复
+            def _watchdog() -> None:
+                fail_streak = 0
+                while True:
+                    time.sleep(20.0)
+                    try:
+                        ready = window.evaluate_js("document.readyState === 'complete' && document.body && document.body.children.length > 0")
+                        if ready:
+                            fail_streak = 0
+                        else:
+                            fail_streak += 1
+                    except Exception:
+                        fail_streak += 1
+                    if fail_streak >= 2:
+                        fail_streak = 0
+                        try:
+                            window.load_url(url)
+                        except Exception:
+                            break
+
+            threading.Thread(target=_watchdog, name="webview-watchdog", daemon=True).start()
 
         start_kwargs: dict = dict(
             debug=args.debug,
