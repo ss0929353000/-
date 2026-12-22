@@ -1531,19 +1531,31 @@
 
       <div class="card"><div class="card-h"><span class="card-t">MODEL · 模型</span>
         <span class="muted small">${CFG.model && CFG.model.is_custom ? "自定义" : "默认网关"}</span></div>
-        <div class="set-row"><label>API URL</label>
-          <input class="txt w" id="setBase" placeholder="https://.../v1" value="${esc(CFG.model ? CFG.model.base : "")}"></div>
-        <div class="set-row"><label>模型名</label>
-          <input class="txt w" id="setModel" placeholder="填写接口支持的型号" value="${esc(CFG.model ? CFG.model.model : "")}"></div>
-        <div class="set-row"><label>API Key</label>
+        <div class="set-row"><label for="setBase">API URL</label>
+          <input class="txt w" id="setBase" placeholder="https://.../v1 或 http://127.0.0.1/v1" value="${esc(CFG.model ? CFG.model.base : "")}"></div>
+        <div class="set-row"><label for="setPort">端口（可选）</label>
+          <input class="txt w" id="setPort" type="number" min="1" max="65535" placeholder="留空或填端口，如 11434 / 8000"></div>
+        <div class="set-row"><label for="setKey">API Key</label>
           <input class="txt w" id="setKey" type="password" autocomplete="off"
                  placeholder="${CFG.model && CFG.model.has_key ? esc(CFG.model.key_mask) + "（留空=不改）" : "填入你的 Key"}"></div>
+        <div class="set-row" style="gap:8px">
+          <label>可用模型</label>
+          <button type="button" class="icon-btn mt5-btn-primary" id="fetchModelsBtn" style="flex:1;justify-content:center">获取模型列表</button>
+        </div>
+        <div class="set-row" id="modelSelectRow" hidden>
+          <label for="setModelSelect">选择模型</label>
+          <select class="sel w" id="setModelSelect"></select>
+        </div>
+        <div class="set-row"><label for="setModel">模型名</label>
+          <input class="txt w" id="setModel" list="fetchedModelList" autocomplete="off" placeholder="点上方获取模型或手动填写" value="${esc(CFG.model ? CFG.model.model : "")}">
+          <datalist id="fetchedModelList"></datalist></div>
+        <div class="set-hint" id="modelFetchHint" role="status" hidden></div>
         <div class="set-row settings-actions" style="flex-wrap:wrap;gap:8px">
           <button type="button" class="icon-btn" id="openTokenGuide" aria-haspopup="dialog">获取无限分析白嫖Token功能</button>
           <span class="muted small" id="modelMsg" role="status" style="margin-left:auto"></span>
           <button class="icon-btn" id="saveModel">
             <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>保存模型</button></div>
-        <div class="set-hint settings-footer">填写 API 基础地址，不带 /chat/completions；留空使用默认接口。切换地址时请填写对应的 Key。Key 仅保存在本地，保存后下次调用生效。</div></div>
+        <div class="set-hint settings-footer">填写 API 地址（及可选端口）与 Key 后，点击「获取模型列表」即可自动拉取并下拉选择可用模型。Key 仅保存在本地，保存后下次调用生效。</div></div>
 
       <div class="card"><div class="card-h"><span class="card-t">RULES · 规则参数</span></div>
         <div class="settings-item">
@@ -1728,10 +1740,79 @@
       showVP = $("setVP").checked; localStorage.setItem(displayKey("showVP"), showVP ? "1" : "0"); applyHeatToggle();
     };
     $("openTokenGuide").onclick = () => $("tokenGuideDialog").showModal();
+    const combineBasePort = () => {
+      let base = $("setBase").value.trim();
+      const port = $("setPort").value.trim();
+      if (!base || !port) return base;
+      try {
+        const raw = base.includes("://") ? base : ((/^(localhost|127\.|0\.0\.0\.0|192\.168\.|10\.)/i.test(base) ? "http://" : "https://") + base);
+        const u = new URL(raw);
+        u.port = port;
+        return u.toString().replace(/\/+$/, "");
+      } catch {
+        return base;
+      }
+    };
+    $("fetchModelsBtn").onclick = async () => {
+      const btn = $("fetchModelsBtn"), hint = $("modelFetchHint");
+      const sel = $("setModelSelect"), selRow = $("modelSelectRow"), dl = $("fetchedModelList");
+      btn.disabled = true; btn.textContent = "获取中…";
+      hint.hidden = false; hint.style.color = ""; hint.textContent = "正在请求接口获取可用模型列表…";
+      try {
+        const resp = await fetch("/api/model/list", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            base: $("setBase").value.trim(),
+            port: $("setPort").value.trim(),
+            key: $("setKey").value.trim(),
+          }),
+        });
+        const r = await resp.json();
+        if (!r.ok || !Array.isArray(r.models) || !r.models.length) {
+          hint.style.color = "var(--down)";
+          hint.textContent = r.error || "未能获取到模型列表";
+          toast(r.error || "获取模型失败");
+          return;
+        }
+        if (r.normalized_base) {
+          $("setBase").value = r.normalized_base;
+          $("setPort").value = "";
+        }
+        const cur = $("setModel").value.trim();
+        sel.innerHTML = `<option value="">-- 请选择模型（共 ${r.models.length} 个） --</option>`
+          + r.models.map(m => `<option value="${esc(m)}"${m === cur ? " selected" : ""}>${esc(m)}</option>`).join("");
+        dl.innerHTML = r.models.map(m => `<option value="${esc(m)}"></option>`).join("");
+        selRow.hidden = false;
+        if (cur && !r.models.includes(cur)) {
+          $("setModel").value = r.models[0];
+          sel.value = r.models[0];
+        } else if (!cur) {
+          $("setModel").value = r.models[0];
+          sel.value = r.models[0];
+        }
+        hint.style.color = "var(--up)";
+        hint.textContent = `已获取 ${r.models.length} 个模型，选择后请点击「保存模型」。`;
+        toast(`成功获取 ${r.models.length} 个模型`);
+      } catch {
+        hint.style.color = "var(--down)";
+        hint.textContent = "获取模型列表失败，请检查本地服务与网络。";
+      } finally {
+        btn.disabled = false; btn.textContent = "获取模型列表";
+      }
+    };
+    $("setModelSelect").onchange = () => {
+      if ($("setModelSelect").value) $("setModel").value = $("setModelSelect").value;
+    };
     $("saveModel").onclick = async () => {
       const msg = $("modelMsg"); msg.textContent = "保存中…";
+      const mergedBase = combineBasePort();
+      if (mergedBase && mergedBase !== $("setBase").value.trim()) {
+        $("setBase").value = mergedBase;
+        $("setPort").value = "";
+      }
       const r = await postCfg({ model: {
-        base: $("setBase").value.trim(),
+        base: mergedBase,
         model: $("setModel").value.trim(),
         key: $("setKey").value,          // 留空=后端不改
       }});

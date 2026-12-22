@@ -59,6 +59,7 @@ hiddenimports = [
     "web.mt5_feed",
     "web.mt5_trader",
     "web.paper_trader",
+    "web.model_discovery",
     "MetaTrader5",
     "web.tradingview_feed",
     "web.heat",

@@ -22,6 +22,7 @@ from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
 from web import mt5_trader as MT5_TRADER
 from web import paper_trader as PAPER
+from web import model_discovery as MODEL_DISC
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -295,6 +296,23 @@ async def api_paper_reset(req: Request):
     init_bal = body.get("initial_balance") if isinstance(body, dict) else None
     st = PAPER.reset_account(init_bal)
     return JSONResponse({"ok": True, "message": f"虚拟盘已重置，初始资金 ${st['balance']}", "state": st})
+
+
+@app.post("/api/model/list")
+async def api_model_list(req: Request):
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "无效请求", "models": []}, status_code=400)
+    res = await run_in_threadpool(
+        MODEL_DISC.fetch_models,
+        body.get("base"),
+        body.get("port"),
+        body.get("key"),
+    )
+    return JSONResponse(res, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/paper/order")
