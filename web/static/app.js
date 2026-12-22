@@ -1027,7 +1027,157 @@
     } else {
       h = `<div class="card"><div class="empty">空仓 · 没有挂单</div></div>`;
     }
-    $("tab-position").innerHTML = h;
+    let box = $("posSimHost");
+    if (!box) {
+      $("tab-position").innerHTML = `<div id="posSimHost"></div><div id="mt5ExecHost"></div>`;
+      box = $("posSimHost");
+      renderMt5Panel();
+      loadMt5Status();
+    }
+    box.innerHTML = h;
+    renderMt5Panel();
+  }
+
+  /* ---------------- MT5 下单执行 ---------------- */
+  let MT5S = null, mt5Busy = false;
+  async function loadMt5Status(silent = true) {
+    try {
+      const r = await fetch("/api/mt5/status", { cache: "no-store" });
+      if (!r.ok) return;
+      MT5S = await r.json();
+      renderMt5Panel();
+    } catch {
+      if (!silent) toast("读取 MT5 状态失败");
+    }
+  }
+
+  function renderMt5Panel() {
+    const host = $("mt5ExecHost");
+    if (!host) return;
+    if (!MT5S) {
+      host.innerHTML = `<div class="card mt5-card"><div class="card-h"><span class="card-t">MT5 · 实盘/模拟盘执行</span>
+        <button type="button" class="icon-btn" id="mt5RefreshBtn">连接检测</button></div>
+        <div class="muted small">正在读取本机 MetaTrader 5 状态…</div></div>`;
+      $("mt5RefreshBtn").onclick = () => loadMt5Status(false);
+      return;
+    }
+    const acc = MT5S.account, cfg = MT5S.config || {};
+    const pillCls = !MT5S.connected ? "off" : (acc && acc.is_real ? "real" : "ok");
+    const pillTxt = !MT5S.connected ? "未连接" : `${acc.trade_mode} #${acc.login}`;
+    const hasPending = !!(S && S.pending);
+    const hasPos = !!(S && S.position);
+    const hasSignal = hasPending || hasPos;
+    const enabled = !!cfg.enabled;
+    const autoTxt = enabled && cfg.auto_sync ? "自动跟单：开" : (enabled ? "半自动：开" : "总开关：关");
+    const symTxt = MT5S.resolved_symbol || MT5S.mapped_base || "—";
+
+    const accHtml = acc ? `<div class="kv">
+      <div><span>MT5 品种</span><b>${esc(symTxt)}</b></div>
+      <div><span>模式</span><b>${esc(autoTxt)}</b></div>
+      <div><span>净值 / 余额</span><b>${acc.equity} / ${acc.balance} ${esc(acc.currency)}</b></div>
+      <div><span>MT5 报价</span><b>${MT5S.tick ? `${fx(MT5S.tick.bid)} / ${fx(MT5S.tick.ask)}` : "—"}</b></div>
+    </div>` : `<div class="muted small" style="margin-bottom:6px">${esc(MT5S.error || "请先在 Windows 本机打开并登录 MetaTrader 5 终端。")}</div>`;
+
+    const ordersHtml = (MT5S.orders && MT5S.orders.length) ? `<div class="mt5-list">${MT5S.orders.map(o =>
+      `<div class="mt5-item"><span>${o.side === "buy" ? "多" : "空"}${o.kind === "stop" ? "突破" : "限价"} ${o.volume}手 @ ${fx(o.price)}</span>
+       <span class="muted">SL ${fx(o.sl)} / TP ${fx(o.tp)}</span></div>`).join("")}</div>` : "";
+
+    const posHtml = (MT5S.positions && MT5S.positions.length) ? `<div class="mt5-list">${MT5S.positions.map(p =>
+      `<div class="mt5-item"><span>${p.side === "buy" ? "多" : "空"} ${p.volume}手 @ ${fx(p.open_price)}</span>
+       <b style="color:${p.profit >= 0 ? C.up : C.down}">${p.profit >= 0 ? "+" : ""}${p.profit}</b></div>`).join("")}</div>` : "";
+
+    const logsHtml = (MT5S.logs && MT5S.logs.length) ? `<div class="mt5-logs">${MT5S.logs.slice(0, 8).map(l =>
+      `<div class="mt5-log-row ${l.ok ? "ok" : "err"}"><span class="muted">${hm(l.time)}</span> ${l.trigger === "auto" ? "[自动] " : ""}${esc(l.message)}</div>`).join("")}</div>` : "";
+
+    const warnHtml = (!enabled)
+      ? `<div class="muted small" style="margin-top:6px">提示：请先在「设置 → MT5 交易下单」中启用总开关并配置单笔风险。</div>`
+      : (!MT5S.terminal_trade_allowed && MT5S.connected)
+      ? `<div class="muted small" style="margin-top:6px;color:var(--warn)">请在 MT5 顶部工具栏点击开启「算法交易」按钮。</div>`
+      : "";
+
+    host.innerHTML = `<div class="card mt5-card">
+      <div class="card-h"><span class="card-t">MT5 · 跟随看盘下单</span>
+        <span class="mt5-pill ${pillCls}">${esc(pillTxt)}</span></div>
+      ${accHtml}
+      ${ordersHtml}
+      ${posHtml}
+      <div class="mt5-actions">
+        ${hasPending ? `<button type="button" class="icon-btn mt5-btn-primary" id="mt5PlacePending" ${(!enabled || !MT5S.connected || mt5Busy) ? "disabled" : ""}>按 AI 挂单发到 MT5</button>` : ""}
+        ${hasSignal ? `<button type="button" class="icon-btn mt5-btn-primary" id="mt5PlaceMarket" ${(!enabled || !MT5S.connected || mt5Busy) ? "disabled" : ""}>按现价市价跟单</button>` : ""}
+        ${hasPos && MT5S.positions && MT5S.positions.length ? `<button type="button" class="icon-btn" id="mt5SyncSlTp" ${(!enabled || mt5Busy) ? "disabled" : ""}>同步 SL/TP</button>` : ""}
+        ${MT5S.orders && MT5S.orders.length ? `<button type="button" class="icon-btn mt5-btn-danger" id="mt5CancelOrders" ${(!enabled || mt5Busy) ? "disabled" : ""}>撤回挂单</button>` : ""}
+        ${MT5S.positions && MT5S.positions.length ? `<button type="button" class="icon-btn mt5-btn-danger" id="mt5ClosePos" ${(!enabled || mt5Busy) ? "disabled" : ""}>一键平仓</button>` : ""}
+        <button type="button" class="icon-btn" id="mt5RefreshBtn" ${mt5Busy ? "disabled" : ""}>刷新</button>
+      </div>
+      ${warnHtml}
+      ${logsHtml}
+    </div>`;
+
+    $("mt5RefreshBtn").onclick = () => loadMt5Status(false);
+    if ($("mt5PlacePending")) $("mt5PlacePending").onclick = () => openMt5Preview("place_pending");
+    if ($("mt5PlaceMarket")) $("mt5PlaceMarket").onclick = () => openMt5Preview("place_market");
+    if ($("mt5SyncSlTp")) $("mt5SyncSlTp").onclick = () => runMt5Action("sync_sltp");
+    if ($("mt5CancelOrders")) $("mt5CancelOrders").onclick = () => { if (confirm("确定撤销当前品种由本工具提交的 MT5 挂单？")) runMt5Action("cancel_orders"); };
+    if ($("mt5ClosePos")) $("mt5ClosePos").onclick = () => { if (confirm("确定平掉当前品种由本工具开启的全部 MT5 持仓？")) runMt5Action("close_positions"); };
+  }
+
+  async function openMt5Preview(action) {
+    if (mt5Busy) return;
+    mt5Busy = true; renderMt5Panel();
+    try {
+      const resp = await fetch("/api/mt5/preview", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      const p = await resp.json();
+      if (!p.ok) { toast(p.error || "无法预览下单参数"); return; }
+      const isMarket = action === "place_market";
+      const entryShow = isMarket ? (p.side === "buy" ? p.ask : p.bid) : p.entry;
+      const legsText = (p.legs || []).map(l => `${l.tag}: ${l.lots} 手 (${l.tp_field === "tp2" ? p.tp2 : p.tp1})`).join(" + ");
+      $("mt5PreviewTitle").textContent = isMarket ? "确认市价发单到 MT5" : "确认按 AI 挂单发到 MT5";
+      $("mt5PreviewBody").innerHTML = `
+        <div><span>账户类型</span><b>${esc(p.account_mode)}</b></div>
+        <div><span>MT5 品种</span><b>${esc(p.symbol)}</b></div>
+        <div><span>方向 / 方式</span><b>${p.side === "buy" ? "做多" : "做空"} · ${isMarket ? "市价" : (p.kind === "stop" ? "突破挂单" : "限价挂单")}</b></div>
+        <div><span>入场参考价</span><b>${fx(entryShow)}</b></div>
+        <div><span>止损 SL</span><b class="c-sl">${fx(p.sl)}</b></div>
+        <div><span>止盈 TP1 / TP2</span><b class="c-tp">${fx(p.tp1)} / ${fx(p.tp2)}</b></div>
+        <div><span>计算总手数</span><b>${p.lots} 手</b></div>
+        <div><span>预估止损风险</span><b>${p.estimated_risk == null ? "—" : `${p.estimated_risk} ${esc(p.currency)}`}</b></div>
+        ${(p.harness2 && p.harness2.active) ? `<div class="mt5-preview-full"><span>Harness² 风控系数</span><b style="color:var(--accent)">${p.harness2.risk_scale}x (${esc(p.harness2.version_id)})</b></div>` : ""}
+        <div class="mt5-preview-full"><span>拆单明细</span><b>${esc(legsText)}</b></div>`;
+      const notes = [];
+      if (p.is_real) notes.push("⚠️ 当前连接的是【实盘真钱账户】，确认后将直接发送真实订单！");
+      if (p.note) notes.push(p.note);
+      $("mt5PreviewWarn").textContent = notes.join(" ");
+      const dlg = $("mt5PreviewDialog");
+      $("mt5PreviewCancel").onclick = () => dlg.close();
+      $("mt5PreviewConfirm").onclick = async () => {
+        dlg.close();
+        await runMt5Action(action);
+      };
+      dlg.showModal();
+    } catch {
+      toast("预览请求失败");
+    } finally {
+      mt5Busy = false; renderMt5Panel();
+    }
+  }
+
+  async function runMt5Action(action) {
+    if (mt5Busy) return;
+    mt5Busy = true; renderMt5Panel();
+    try {
+      const resp = await fetch("/api/mt5/execute", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await resp.json();
+      if (data.status) MT5S = data.status;
+      toast((data.result && data.result.message) || (data.ok ? "MT5 执行成功" : (data.error || "MT5 执行失败")));
+    } catch {
+      toast("MT5 下单请求失败");
+    } finally {
+      mt5Busy = false; renderMt5Panel();
+    }
   }
 
   function tlItem(st) {
@@ -1257,6 +1407,52 @@
           <div id="traceBody" class="muted small" style="margin-top:8px">点"加载"查看</div></div>
       </details>
 
+      <div class="card"><div class="card-h"><span class="card-t">MT5 · 交易下单（Windows）</span>
+        <span class="muted small" id="mt5CfgBadge">读取中…</span></div>
+        <div class="settings-item">
+          <div class="set-row"><label for="mt5Enabled">启用 MT5 下单总开关</label>
+            <label class="switch"><input type="checkbox" id="mt5Enabled"><span class="slider"></span></label></div>
+          <div class="set-hint">开启后可在「持仓」页一键按 AI 信号发送到本机已登录的 MetaTrader 5（支持币安看盘自动映射到 MT5 品种）。</div>
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><label for="mt5AutoSync">开启 AI 自动同步跟单</label>
+            <label class="switch"><input type="checkbox" id="mt5AutoSync"><span class="slider"></span></label></div>
+          <div class="set-hint">关闭=仅半自动手动点按钮下单；开启=AI 挂单、改单、撤单、改 SL/TP、半仓止盈及平仓自动同步到 MT5。</div>
+        </div>
+        <div class="settings-item">
+          <div class="set-row"><label for="mt5AllowReal">允许实盘真钱账户下单</label>
+            <label class="switch"><input type="checkbox" id="mt5AllowReal"><span class="slider"></span></label></div>
+          <div class="set-hint">安全锁：模拟账户（Demo）不受此限制；若 MT5 登录的是真钱实盘账户，未勾选此项时会自动拦截。</div>
+        </div>
+        <div class="set-row"><label for="mt5SizingMode">仓位计算方式</label>
+          <select class="sel w" id="mt5SizingMode">
+            <option value="risk_pct">按账户净值风险比例 (%)</option>
+            <option value="risk_money">按固定风险金额</option>
+            <option value="fixed_lots">固定手数</option>
+          </select></div>
+        <div class="set-row" id="mt5RiskPctRow"><label for="mt5RiskPct">单笔风险比例 (%)</label>
+          <input class="txt w" id="mt5RiskPct" type="number" step="0.1" min="0.05" max="20"></div>
+        <div class="set-row" id="mt5RiskMoneyRow" hidden><label for="mt5RiskMoney">单笔风险金额</label>
+          <input class="txt w" id="mt5RiskMoney" type="number" step="10" min="1" max="1000000"></div>
+        <div class="set-row" id="mt5FixedLotsRow" hidden><label for="mt5FixedLots">固定手数 (Lots)</label>
+          <input class="txt w" id="mt5FixedLots" type="number" step="0.01" min="0.01" max="100"></div>
+        <div class="set-row"><label for="mt5MaxLots">单笔最大手数上限</label>
+          <input class="txt w" id="mt5MaxLots" type="number" step="0.1" min="0.01" max="500"></div>
+        <div class="set-row"><label for="mt5TpMode">止盈拆单模式</label>
+          <select class="sel w" id="mt5TpMode">
+            <option value="split">拆两笔 TP1+TP2（推荐，到 TP1 自动平半）</option>
+            <option value="tp2">单笔设 TP2（自动模式到 TP1 平半）</option>
+            <option value="tp1">单笔仅设 TP1</option>
+          </select></div>
+        <div class="set-row"><label for="mt5SymbolOv">MT5 品种覆盖</label>
+          <input class="txt w" id="mt5SymbolOv" autocomplete="off" spellcheck="false" placeholder="留空自动映射（如 XAUUSDm）"></div>
+        <div class="set-row settings-actions" style="justify-content:flex-end;flex-wrap:wrap;gap:8px">
+          <button type="button" class="icon-btn" id="mt5TestConn">检测 MT5 连接</button>
+          <button type="button" class="icon-btn mt5-btn-primary" id="mt5SaveCfg">保存 MT5 设置</button>
+        </div>
+        <div class="set-hint" id="mt5CfgStatus" role="status" hidden></div>
+      </div>
+
       <div class="card"><div class="card-h"><span class="card-t">飞书通知</span>
         <span class="muted small" id="feishuStatus">${CFG.feishu_configured ? "已配置" : "未配置"}</span></div>
         <div class="set-row"><label for="setFeishu">Webhook URL</label>
@@ -1404,7 +1600,83 @@
     };
     $("traceBtn2").onclick = loadTrace;
     bindCardSummary();
+    bindMt5Settings();
     cfgLoaded = true;
+  }
+
+  function bindMt5Settings() {
+    const syncSizingRows = () => {
+      const m = $("mt5SizingMode").value;
+      $("mt5RiskPctRow").hidden = m !== "risk_pct";
+      $("mt5RiskMoneyRow").hidden = m !== "risk_money";
+      $("mt5FixedLotsRow").hidden = m !== "fixed_lots";
+    };
+    const fill = (st) => {
+      if (!st || !$("mt5Enabled")) return;
+      MT5S = st;
+      const c = st.config || {};
+      $("mt5Enabled").checked = !!c.enabled;
+      $("mt5AutoSync").checked = !!c.auto_sync;
+      $("mt5AllowReal").checked = !!c.allow_real_account;
+      $("mt5SizingMode").value = c.sizing_mode || "risk_pct";
+      $("mt5RiskPct").value = c.risk_pct ?? 1.0;
+      $("mt5RiskMoney").value = c.risk_money ?? 100.0;
+      $("mt5FixedLots").value = c.fixed_lots ?? 0.01;
+      $("mt5MaxLots").value = c.max_lots ?? 5.0;
+      $("mt5TpMode").value = c.tp_mode || "split";
+      $("mt5SymbolOv").value = c.symbol_override || "";
+      syncSizingRows();
+      const acc = st.account;
+      $("mt5CfgBadge").textContent = st.connected && acc
+        ? `${acc.trade_mode} #${acc.login} (${acc.equity} ${acc.currency})`
+        : "未连接 MT5";
+    };
+    $("mt5SizingMode").onchange = syncSizingRows;
+    const refresh = async (showMsg = false) => {
+      const statusEl = $("mt5CfgStatus");
+      if (showMsg) { statusEl.hidden = false; statusEl.textContent = "正在连接本机 MetaTrader 5…"; }
+      try {
+        const st = await (await fetch("/api/mt5/status", { cache: "no-store" })).json();
+        fill(st);
+        if (showMsg) {
+          statusEl.textContent = st.connected
+            ? `连接成功：${st.account.trade_mode} #${st.account.login} · 服务器 ${st.account.server} · 品种 ${st.resolved_symbol || st.mapped_base}`
+            : (st.error || "未能连接到 MT5 终端");
+        }
+      } catch {
+        if (showMsg) statusEl.textContent = "检测失败，请确认本地服务运行正常。";
+      }
+    };
+    $("mt5TestConn").onclick = () => refresh(true);
+    $("mt5SaveCfg").onclick = async () => {
+      const statusEl = $("mt5CfgStatus");
+      statusEl.hidden = false; statusEl.textContent = "保存中…";
+      try {
+        const body = {
+          enabled: $("mt5Enabled").checked,
+          auto_sync: $("mt5AutoSync").checked,
+          allow_real_account: $("mt5AllowReal").checked,
+          sizing_mode: $("mt5SizingMode").value,
+          risk_pct: parseFloat($("mt5RiskPct").value),
+          risk_money: parseFloat($("mt5RiskMoney").value),
+          fixed_lots: parseFloat($("mt5FixedLots").value),
+          max_lots: parseFloat($("mt5MaxLots").value),
+          tp_mode: $("mt5TpMode").value,
+          symbol_override: $("mt5SymbolOv").value.trim(),
+        };
+        const r = await (await fetch("/api/mt5/config", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        })).json();
+        if (!r.ok) { statusEl.textContent = r.error || "保存失败"; return; }
+        fill(r.status);
+        renderMt5Panel();
+        statusEl.textContent = "MT5 下单设置已保存。";
+        toast("已保存 MT5 下单设置");
+      } catch {
+        statusEl.textContent = "保存失败，请重试。";
+      }
+    };
+    refresh(false);
   }
   async function postCfg(body) {
     if (mutating) return null;
@@ -1459,7 +1731,174 @@
     $("tabThumb").style.transform = `translateX(${tabs.indexOf(b) * 100}%)`;
     document.querySelectorAll(".tab-page").forEach(x => x.classList.toggle("active", x.id === "tab-" + b.dataset.tab));
     if (b.dataset.tab === "settings") loadSettings();
+    if (b.dataset.tab === "position") loadMt5Status();
+    if (b.dataset.tab === "evolve") loadHarness2();
   });
+
+  /* ---------------- Harness² 自主学习面板 ---------------- */
+  let H2S = null, h2Busy = false;
+  async function loadHarness2(silent = true) {
+    try {
+      const r = await fetch("/api/harness2/state", { cache: "no-store" });
+      if (!r.ok) return;
+      H2S = await r.json();
+      renderHarness2();
+    } catch {
+      if (!silent) toast("读取 Harness² 状态失败");
+    }
+  }
+
+  function renderHarness2() {
+    const box = $("tab-evolve");
+    if (!box) return;
+    if (!H2S) {
+      box.innerHTML = `<div class="card"><div class="empty">正在读取 Harness² 自主学习库…</div></div>`;
+      return;
+    }
+    const cfg = H2S.config || {};
+    const h = H2S.active_harness || {};
+    const pol = h.execution_policy || {};
+    const mev = H2S.market_evidence || {};
+    const tev = H2S.mt5_evidence || {};
+    const prefLabel = { auto: "自适应", stop_first: "突破单优先", limit_in_range: "震荡限价" }[pol.order_preference] || "自适应";
+
+    const guardHtml = (h.guardrails && h.guardrails.length)
+      ? `<div class="h2-list">${h.guardrails.map(g => `<div class="h2-rule guard">${esc(g)}</div>`).join("")}</div>`
+      : `<div class="muted small" style="margin-top:6px">暂无动态护栏（积累市场或下单结果后自动提炼）。</div>`;
+
+    const overHtml = (h.system_overlay && h.system_overlay.length)
+      ? `<div class="h2-list">${h.system_overlay.map(s => `<div class="h2-rule">${esc(s)}</div>`).join("")}</div>`
+      : `<div class="muted small" style="margin-top:6px">暂无盘面补充规则。</div>`;
+
+    const memHtml = (h.memory && h.memory.length)
+      ? `<div class="h2-list">${h.memory.map(m => `<div class="h2-mem">
+          <div class="h2-cue">情境：${esc(m.cue)}</div>
+          <div>教训：${esc(m.lesson)}</div>
+          <div class="h2-ev">证据：${esc(m.evidence)}</div>
+        </div>`).join("")}</div>`
+      : `<div class="muted small" style="margin-top:6px">暂无结构化反思记忆（Cue → Lesson｜Evidence）。</div>`;
+
+    const verHtml = (H2S.versions && H2S.versions.length)
+      ? `<div class="h2-list">${H2S.versions.slice(0, 8).map(v => {
+          const isCur = v.version_id === h.version_id;
+          return `<div class="h2-ver ${isCur ? "active" : ""}">
+            <div><b class="mono">${esc(v.version_id)}</b>
+              <span class="muted small"> · 风险 ${v.risk_scale}x · ${v.memory_count}条记忆</span></div>
+            ${isCur ? `<span class="mt5-pill ok">生效中</span>` : `<button type="button" class="icon-btn h2-rb" data-vid="${esc(v.version_id)}">回滚</button>`}
+          </div>`;
+        }).join("")}</div>`
+      : `<div class="muted small" style="margin-top:6px">尚未产生演进版本（当前为初始基线 v000）。</div>`;
+
+    const refHtml = (H2S.reflections && H2S.reflections.length)
+      ? `<div class="mt5-logs">${H2S.reflections.slice(0, 6).map(rf => {
+          const probes = (rf.probes || []).map(p => `${p.kind}:${p.score}分`).join(" / ");
+          return `<div class="mt5-log-row ${rf.adopted ? "ok" : ""}">
+            <span class="muted">${rf.time ? hm(rf.time) : "--:--"}</span>
+            ${rf.adopted ? `升级至 <b>${esc(rf.to_version)}</b>` : "保持基线"}
+            ${probes ? `（${esc(probes)}）` : ""}
+            ${rf.experience && rf.experience.lesson ? `<div class="muted small">${esc(rf.experience.lesson)}</div>` : ""}
+          </div>`;
+        }).join("")}</div>`
+      : "";
+
+    box.innerHTML = `
+      <div class="card">
+        <div class="card-h">
+          <span class="card-t">HARNESS² · 递归自主学习</span>
+          <span class="mt5-pill ${h.version > 0 ? "ok" : "off"}">${esc(h.version_id || "v000_baseline")}</span>
+        </div>
+        <div class="kv">
+          <div><span>学习领域</span><b>${esc(H2S.domain || "—")}</b></div>
+          <div><span>风险缩放</span><b>${pol.risk_scale ?? 1.0}x</b></div>
+          <div><span>市场样本</span><b>${mev.episode_count || 0} 局 (${(mev.total_R || 0) >= 0 ? "+" : ""}${mev.total_R || 0}R)</b></div>
+          <div><span>MT5 实盘反馈</span><b>${tev.deal_count || 0} 笔 (${(tev.net_profit || 0) >= 0 ? "+" : ""}${tev.net_profit || 0})</b></div>
+          <div><span>下单偏好</span><b>${esc(prefLabel)}</b></div>
+          <div><span>滑点缓冲</span><b>+${pol.extra_deviation || 0} 点</b></div>
+        </div>
+        <div class="mt5-actions">
+          <button type="button" class="icon-btn mt5-btn-primary" id="h2EvolveBtn" ${(h2Busy || H2S.busy) ? "disabled" : ""}>${(h2Busy || H2S.busy) ? "Propose→Probe→Compose 中…" : "立即自主学习一轮"}</button>
+          <button type="button" class="icon-btn" id="h2RefreshBtn" ${h2Busy ? "disabled" : ""}>刷新</button>
+          ${h.version > 0 ? `<button type="button" class="icon-btn mt5-btn-danger" id="h2ResetBtn" ${h2Busy ? "disabled" : ""}>重置基线</button>` : ""}
+        </div>
+        <div class="set-hint" style="margin-top:6px">基于 Google Research Harness² 框架：按「提出通用/专项候选(Propose) → 真实市场与MT5成交对比验证(Probe) → 合成新版本(Compose)」双层递归演进外壳，不改模型权重。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-t">开关控制</span></div>
+        <div class="set-row"><label for="h2Enabled">启用 Harness² 自主学习</label>
+          <label class="switch"><input type="checkbox" id="h2Enabled" ${cfg.enabled ? "checked" : ""}><span class="slider"></span></label></div>
+        <div class="set-row"><label for="h2AutoLearn">每局结束自动演进</label>
+          <label class="switch"><input type="checkbox" id="h2AutoLearn" ${cfg.auto_learn ? "checked" : ""}><span class="slider"></span></label></div>
+        <div class="set-row"><label for="h2ApplyPrompt">自动注入看盘 AI 提示词</label>
+          <label class="switch"><input type="checkbox" id="h2ApplyPrompt" ${cfg.apply_to_prompt ? "checked" : ""}><span class="slider"></span></label></div>
+        <div class="set-row"><label for="h2ApplyMt5">自动应用风险系数到 MT5 下单</label>
+          <label class="switch"><input type="checkbox" id="h2ApplyMt5" ${cfg.apply_to_mt5 ? "checked" : ""}><span class="slider"></span></label></div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-t">当前生效护栏与策略</span></div>
+        <div class="muted small">风控护栏（Guardrails）</div>
+        ${guardHtml}
+        <div class="muted small" style="margin-top:8px">盘面策略补充（System Overlay）</div>
+        ${overHtml}
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-t">领域反思经验库（EXPERIENCE）</span></div>
+        ${memHtml}
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="card-t">版本历史与 Propose-Probe-Compose 记录</span></div>
+        ${verHtml}
+        ${refHtml}
+      </div>`;
+
+    const saveH2Cfg = async () => {
+      const body = {
+        enabled: $("h2Enabled").checked,
+        auto_learn: $("h2AutoLearn").checked,
+        apply_to_prompt: $("h2ApplyPrompt").checked,
+        apply_to_mt5: $("h2ApplyMt5").checked,
+      };
+      try {
+        const r = await (await fetch("/api/harness2/config", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        })).json();
+        if (r.state) { H2S = r.state; renderHarness2(); }
+        toast("已更新 Harness² 设置");
+      } catch { toast("保存 Harness² 设置失败"); }
+    };
+    ["h2Enabled", "h2AutoLearn", "h2ApplyPrompt", "h2ApplyMt5"].forEach(id => { $(id).onchange = saveH2Cfg; });
+    $("h2RefreshBtn").onclick = () => loadHarness2(false);
+    $("h2EvolveBtn").onclick = async () => {
+      h2Busy = true; renderHarness2();
+      try {
+        const r = await (await fetch("/api/harness2/evolve", {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ use_llm: true }),
+        })).json();
+        if (r.state) H2S = r.state;
+        toast(r.message || (r.ok ? "自主学习完成" : (r.error || "自主学习未完成")));
+      } catch { toast("触发 Harness² 自主学习失败"); }
+      finally { h2Busy = false; renderHarness2(); }
+    };
+    if ($("h2ResetBtn")) $("h2ResetBtn").onclick = async () => {
+      if (!confirm("确定将当前品种的 Harness² 重置为初始基线 v000？历史版本文件仍会保留。")) return;
+      const r = await (await fetch("/api/harness2/rollback", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ version_id: "baseline" }),
+      })).json();
+      if (r.state) { H2S = r.state; renderHarness2(); }
+      toast(r.message || "已重置为基线");
+    };
+    box.querySelectorAll(".h2-rb").forEach(btn => btn.onclick = async () => {
+      const vid = btn.dataset.vid;
+      const r = await (await fetch("/api/harness2/rollback", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ version_id: vid }),
+      })).json();
+      if (r.state) { H2S = r.state; renderHarness2(); }
+      toast(r.message || `已回滚到 ${vid}`);
+    });
+  }
   // 顶栏下拉与设置页同步
   async function reloadIfSettings() { if ($("tab-settings").classList.contains("active")) loadSettings(); }
   $("sideBtn").onclick = () => $("main").classList.toggle("no-side");
@@ -1478,5 +1917,8 @@
   loadState();
   setInterval(loadState, 1000);
   setInterval(loadBars, 2500);
+  setInterval(() => {
+    if ($("tab-position").classList.contains("active")) loadMt5Status();
+  }, 4000);
   setInterval(loadHeat, 3000);
 })();

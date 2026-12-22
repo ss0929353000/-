@@ -16,10 +16,11 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from sim import config as C
+from sim import config as C, harness2 as H2
 from sim.config import CYCLES
 from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
+from web import mt5_trader as MT5_TRADER
 
 STATIC = Path(__file__).resolve().parent / "static"
 BINANCE_GUIDE = STATIC / "binance-guide"
@@ -148,6 +149,125 @@ def api_feishu_test(req: Request):
         return JSONResponse({"ok": False, "error": "请从飞书通知设置中发起测试"}, status_code=415)
     target = manager.selected()[1] if manager is not None else engine
     return JSONResponse(target.test_feishu())
+
+
+def _active_engine():
+    return manager.selected()[1] if manager is not None else engine
+
+
+@app.get("/api/mt5/status")
+async def api_mt5_status():
+    target = _active_engine()
+    data = await run_in_threadpool(MT5_TRADER.get_status, target.symbol, target.source)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/mt5/config")
+async def api_mt5_config(req: Request):
+    body = await req.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "无效的配置格式"}, status_code=400)
+    cfg = MT5_TRADER.save_config(body)
+    target = _active_engine()
+    status = await run_in_threadpool(MT5_TRADER.get_status, target.symbol, target.source)
+    return JSONResponse({"ok": True, "config": cfg, "status": status})
+
+
+@app.post("/api/mt5/preview")
+async def api_mt5_preview(req: Request):
+    target = _active_engine()
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    signal = body.get("signal") if isinstance(body, dict) and isinstance(body.get("signal"), dict) else target.current_trade_signal()
+    if not signal:
+        return JSONResponse({"ok": False, "error": "当前暂无 AI 挂单或持仓信号可预览"})
+    data = await run_in_threadpool(MT5_TRADER.preview_signal, target.symbol, target.source, signal)
+    return JSONResponse(data)
+
+
+@app.post("/api/mt5/execute")
+async def api_mt5_execute(req: Request):
+    target = _active_engine()
+    body = await req.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "无效的下单请求"}, status_code=400)
+    action = str(body.get("action") or "place_pending").strip()
+    if action == "cancel_orders":
+        res = await run_in_threadpool(MT5_TRADER.cancel_orders, target.symbol, target.source, trigger="manual")
+    elif action == "close_positions":
+        res = await run_in_threadpool(
+            MT5_TRADER.close_positions, target.symbol, target.source,
+            half_only=bool(body.get("half_only")), trigger="manual",
+        )
+    elif action == "sync_sltp":
+        sig = target.current_trade_signal()
+        if not sig:
+            return JSONResponse({"ok": False, "error": "当前暂无 AI 持仓/挂单信号"})
+        res = await run_in_threadpool(
+            MT5_TRADER.modify_positions_sl_tp, target.symbol, target.source,
+            sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"], trigger="manual",
+        )
+    elif action in ("place_pending", "place_market"):
+        sig = body.get("signal") if isinstance(body.get("signal"), dict) else target.current_trade_signal()
+        if not sig:
+            return JSONResponse({"ok": False, "error": "当前暂无 AI 挂单或持仓信号"})
+        mode = "market" if action == "place_market" else "signal"
+        res = await run_in_threadpool(
+            MT5_TRADER.place_signal_order, target.symbol, target.source, sig,
+            execution_mode=mode, replace_existing_pending=(mode != "market"), trigger="manual",
+        )
+    else:
+        return JSONResponse({"ok": False, "error": f"不支持的动作：{action}"}, status_code=400)
+    status = await run_in_threadpool(MT5_TRADER.get_status, target.symbol, target.source)
+    return JSONResponse({"ok": bool(res.get("ok")), "result": res, "status": status})
+
+
+@app.get("/api/harness2/state")
+async def api_harness2_state():
+    target = _active_engine()
+    data = await run_in_threadpool(H2.get_state, target.symbol, target.source)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/harness2/config")
+async def api_harness2_config(req: Request):
+    body = await req.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "无效的配置格式"}, status_code=400)
+    cfg = H2.save_config(body)
+    target = _active_engine()
+    st = await run_in_threadpool(H2.get_state, target.symbol, target.source)
+    return JSONResponse({"ok": True, "config": cfg, "state": st})
+
+
+@app.post("/api/harness2/evolve")
+async def api_harness2_evolve(req: Request):
+    target = _active_engine()
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    use_llm = bool(body.get("use_llm", True)) if isinstance(body, dict) else True
+    res = await run_in_threadpool(
+        H2.run_evolution_step,
+        symbol=target.symbol,
+        source=target.source,
+        trigger="manual",
+        use_llm=use_llm,
+    )
+    return JSONResponse(res)
+
+
+@app.post("/api/harness2/rollback")
+async def api_harness2_rollback(req: Request):
+    target = _active_engine()
+    body = await req.json()
+    vid = body.get("version_id") if isinstance(body, dict) else None
+    res = H2.rollback_harness(target.symbol, vid)
+    st = await run_in_threadpool(H2.get_state, target.symbol, target.source)
+    return JSONResponse({**res, "state": st})
 
 
 @app.get("/api/stream")

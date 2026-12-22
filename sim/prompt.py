@@ -261,9 +261,12 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
                       atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+    from . import harness2 as H2
+    h2_txt = H2.render_prompt_injection()
     system = (PLAN_SYSTEM.replace("H1", high).replace("M15", base)
               .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + all_seed())
+              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + all_seed()
+              + (("\n\n" + h2_txt) if h2_txt else ""))
     m15_close = int(warmup["time"].iloc[-1]) + C.BASE_TF_SEC
     h1 = h1_text(m15_close, include_flow=include_flow)
     parts = []
@@ -370,9 +373,12 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
     """每次把全部 seed 资料放进 system，让模型自己判周期。
     cycle 只用于选经验卡（卡仍按模型上一根报告的周期发）。"""
     base, high = C.BASE_TF_LABEL, C.HIGH_TF_LABEL
+    from . import harness2 as H2
+    h2_txt = H2.render_prompt_injection(cycle=cycle)
     system = (DECIDE_SYSTEM.replace("H1", high).replace("M15", base)
               .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + all_seed())
+              + "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + all_seed()
+              + (("\n\n" + h2_txt) if h2_txt else ""))
     parts = []
     if min_tp1_pts > 0:
         # 程序已算好 TP1 最小点距，直接告诉 AI。

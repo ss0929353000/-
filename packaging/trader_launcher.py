@@ -184,6 +184,7 @@ def _configure_runtime_paths(bundle_dir: Path, data_dir: Path) -> None:
         "episodes_live",
         Path("knowledge") / "cards",
         Path("knowledge") / "cards_live",
+        Path("knowledge") / "harness2",
         "webview_cache",
     ):
         (data_dir / rel).mkdir(parents=True, exist_ok=True)
@@ -249,6 +250,11 @@ def _configure_runtime_paths(bundle_dir: Path, data_dir: Path) -> None:
     MARKETS.SETTINGS_FILE = new_multi_settings
     _replace_default(MARKETS.MarketManager.__init__, old_multi_settings, new_multi_settings)
     _replace_default(MARKETS.MarketManager.__init__, old_live_settings, new_live_settings)
+
+    # 8. web.mt5_trader
+    from web import mt5_trader as MT5_TRADER
+
+    MT5_TRADER._CFG_FILE = data_dir / "web" / ".mt5_trade_cfg.json"
 
 
 def _pick_port(host: str, preferred_port: int, strict: bool) -> int:

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=22" />
+  <link rel="stylesheet" href="/static/style.css?v=24" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -171,6 +171,9 @@
           <button class="tab" data-tab="timeline">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>时间线
           </button>
+          <button class="tab" data-tab="evolve">
+            <svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 2.7 1.5 5 3.8 6.2L9 19h6l.2-3.8A7 7 0 0 0 12 2z"/><path d="M9 22h6"/></svg>进化
+          </button>
           <button class="tab" data-tab="settings">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置
           </button>
@@ -191,6 +194,7 @@
           </div>
           <div class="tab-page" id="tab-position"></div>
           <div class="tab-page" id="tab-timeline"></div>
+          <div class="tab-page" id="tab-evolve"></div>
           <div class="tab-page" id="tab-settings"></div>
         </div>
       </aside>
@@ -251,9 +255,18 @@
       <button type="submit" class="icon-btn assist-primary" autofocus>知道了</button>
     </form>
   </dialog>
+  <dialog class="assist-dialog" id="mt5PreviewDialog" aria-labelledby="mt5PreviewTitle">
+    <h2 id="mt5PreviewTitle">确认发送到 MetaTrader 5</h2>
+    <div id="mt5PreviewBody" class="mt5-preview-body"></div>
+    <p class="assist-dialog-note" id="mt5PreviewWarn"></p>
+    <div class="assist-dialog-actions">
+      <button type="button" class="icon-btn" id="mt5PreviewCancel">取消</button>
+      <button type="button" class="icon-btn assist-primary" id="mt5PreviewConfirm">确认下单</button>
+    </div>
+  </dialog>
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=1"></script>
-  <script src="/static/app.js?v=62"></script>
+  <script src="/static/app.js?v=64"></script>
 </body>
 </html>

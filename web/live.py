@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import pandas as pd
 
-from sim import config as C, data as D, cards as CARDS, labels as LAB
+from sim import config as C, data as D, cards as CARDS, labels as LAB, harness2 as H2
 from sim import llm as LLM
 from web import orderflow as OF
 from sim.engine import EpisodeRunner
@@ -30,6 +30,7 @@ from . import binance_feed as F
 from . import binance_spot as SPOT
 from . import heat as HEAT
 from . import mt5_feed as MT5
+from . import mt5_trader as MT5_TRADER
 from . import tradingview_feed as TV
 from . import live_checkpoint as checkpoint
 
@@ -310,6 +311,7 @@ class LiveEngine:
     def _activate_context(self):
         self.high_interval = C.set_timeframe(self.interval)
         D.H1_PROVIDER = self._h1_provider
+        H2.set_active_context(symbol=self.symbol, source=self.source, interval=self.interval)
 
     def start(self):
         with self.lock:
@@ -843,6 +845,71 @@ class LiveEngine:
             ) if m
         ]
         self._dispatch_feishu(msgs)
+        self._dispatch_mt5_sync(
+            previous_order=previous_order,
+            previous_position=previous_position,
+            previous_done=previous_done,
+            previous_half_closed=previous_half_closed,
+        )
+
+    def _dispatch_mt5_sync(self, *, previous_order, previous_position,
+                           previous_done: bool, previous_half_closed: bool):
+        if getattr(self, '_stop_event', None) and self._stop_event.is_set():
+            return
+        r = self.runner
+        if r is None:
+            return
+        cur_order = dataclasses.replace(r.state.pending) if r.state.pending is not None else None
+        cur_pos = dataclasses.replace(r.state.position) if r.state.position is not None else None
+        cur_done = bool(r.done)
+        symbol, source = self.symbol, self.source
+        threading.Thread(
+            target=MT5_TRADER.sync_live_transition,
+            name="mt5-auto-sync",
+            daemon=True,
+            kwargs={
+                "watch_symbol": symbol,
+                "source": source,
+                "previous_order": previous_order,
+                "current_order": cur_order,
+                "previous_position": previous_position,
+                "current_position": cur_pos,
+                "previous_done": previous_done,
+                "current_done": cur_done,
+                "previous_half_closed": previous_half_closed,
+            },
+        ).start()
+
+    def current_trade_signal(self) -> dict | None:
+        """提取当前看盘引擎的挂单或持仓信号供 MT5 半自动一键下单使用。"""
+        with self.lock:
+            r = self.runner
+            if r is None:
+                return None
+            st = r.state
+            if st.position is not None:
+                p = st.position
+                return {
+                    "origin": "position",
+                    "kind": "market",
+                    "side": p.side,
+                    "entry": float(p.entry),
+                    "sl": float(p.sl),
+                    "tp1": float(p.tp1),
+                    "tp2": float(p.tp2),
+                }
+            if st.pending is not None:
+                o = st.pending
+                return {
+                    "origin": "pending",
+                    "kind": o.kind,
+                    "side": o.side,
+                    "entry": float(o.entry),
+                    "sl": float(o.sl),
+                    "tp1": float(o.tp1),
+                    "tp2": float(o.tp2),
+                }
+            return None
 
     def _notify_order(self, previous_order):
         msg = self._build_order_msg(previous_order)
@@ -1070,6 +1137,19 @@ class LiveEngine:
         elif r is not None:
             self.runner = None
             self._save_active()
+        # Harness² 自主学习：每局结束后按配置异步执行一轮 Propose → Probe → Compose
+        try:
+            h2_cfg = H2.load_config()
+            if h2_cfg.get("enabled") and h2_cfg.get("auto_learn"):
+                if not (getattr(self, "_stop_event", None) and self._stop_event.is_set()):
+                    threading.Thread(
+                        target=H2.run_evolution_step,
+                        name="harness2-evolve",
+                        daemon=True,
+                        kwargs={"symbol": self.symbol, "source": self.source, "trigger": "auto_episode"},
+                    ).start()
+        except Exception:
+            pass
         self.runner = None
         self._plan_retry_index = None
         self.queue.clear()
@@ -1324,6 +1404,19 @@ class LiveEngine:
             self.history = self.history[-30:]
             self.runner = None
             self._save_active()
+        # Harness² 自主学习：每局结束后按配置异步执行一轮 Propose → Probe → Compose
+        try:
+            h2_cfg = H2.load_config()
+            if h2_cfg.get("enabled") and h2_cfg.get("auto_learn"):
+                if not (getattr(self, "_stop_event", None) and self._stop_event.is_set()):
+                    threading.Thread(
+                        target=H2.run_evolution_step,
+                        name="harness2-evolve",
+                        daemon=True,
+                        kwargs={"symbol": self.symbol, "source": self.source, "trigger": "auto_episode"},
+                    ).start()
+        except Exception:
+            pass
 
     def _check_labels(self):
         """局结束就算三重障碍标签。compute_labels 已改为用"已有的 K 线"算，
