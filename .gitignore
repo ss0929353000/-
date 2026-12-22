@@ -65,6 +65,7 @@ sim/backtest_exit.py
 dist_mac/
 dist_win/
 trader_data/
+webview_cache/
 packaging/.venv_mac_build/
 packaging/.work_mac/
 
